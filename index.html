@@ -160,7 +160,7 @@ async function carregarBase(){
     q(sb.from('eventos').select('*').eq('cliente_id',cid).neq('status','fechado').order('aberto_em',{ascending:false}).limit(50))
   ]);
   S.locais=r[0];S.disp=r[1];S.grand={};r[2].forEach(function(g){(S.grand[g.dispositivo_id]=S.grand[g.dispositivo_id]||[]).push(g)});
-  S.zonas=r[3];S.zd=r[4];S.faixas=r[5];S.tarifas=r[6];S.periodos=r[7];S.eventos=r[8];
+  S.zonas=r[3];S.zd=r[4];S.faixas=r[5];S.tarifas=r[6];S.periodos=r[7];S.eventos=r[8];S.atualizadoEm=new Date();
   // unidade inicial: a que tem mais aparelhos (evita abrir numa unidade ainda vazia)
   if(!S.local||!S.locais.some(function(l){return l.id===S.local.id})){
     var cont={};S.disp.forEach(function(d){if(d.ativo&&d.local_id)cont[d.local_id]=(cont[d.local_id]||0)+1});
@@ -193,11 +193,34 @@ function render(){
   h+='</div><button class="btn sec sm" onclick="A.sair()">Sair</button></div></div>'+
     '<nav><div class="in">'+VIEWS.map(function(v){return '<button class="'+(S.view===v[0]?'on':'')+'" onclick="A.ir(\''+v[0]+'\')">'+v[1]+'</button>'}).join('')+'</div></nav>'+
     '<main><div class="cab-imp">'+esc(S.perfil.cliente)+' · '+esc(S.local?S.local.nome:'')+' · emitido em '+new Date().toLocaleString('pt-BR')+'</div><div id="main"><div class="empty">Carregando…</div></div>'+
-    '<div class="rodape">Insiel Tecnologia Eletrônica · dados atualizados automaticamente · horários no fuso do seu navegador</div></main>';
+    '<div class="rodape">Insiel Tecnologia Eletrônica · atualização automática a cada 2 minutos'+(S.atualizadoEm?' · última às '+S.atualizadoEm.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'')+' · horários no fuso do seu navegador</div></main>';
   el('app').innerHTML=h;
   if(!S.local){el('main').innerHTML='<div class="panel empty">Nenhuma unidade cadastrada para este cliente.</div>';return}
-  ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
+  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
 }
+// ---------- atualização automática ----------
+// Recarrega os dados e redesenha a tela aberta, mantendo a posição da rolagem. Não roda com a aba em segundo plano,
+// durante a impressão, com uma lista ou campo em uso, nem na tela de Relatórios (formulários, sem dados ao vivo).
+var ATUALIZAR_MS=120000;
+function ocupado(){var a=document.activeElement;return !S.perfil||S.view==='relatorios'||document.hidden||S.imprimindo||!!(a&&/^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))}
+async function atualizar(){
+  if(S.atualizando||ocupado())return;
+  S.atualizando=true;
+  try{
+    await carregarBase();
+    if(ocupado())return;                                 // a pessoa trocou de tela ou abriu uma lista enquanto carregava
+    var y=window.scrollY,m=el('main'),alt=m?m.offsetHeight:0,p=render();
+    m=el('main');if(m&&alt)m.style.minHeight=alt+'px';   // segura a altura enquanto a tela recarrega: a rolagem não salta
+    window.scrollTo(0,y);
+    await p;
+    m=el('main');if(m)m.style.minHeight='';
+    window.scrollTo(0,y);
+  }catch(e){console.warn('atualização automática falhou',e)}
+  finally{S.atualizando=false}
+}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&S.atualizadoEm&&Date.now()-S.atualizadoEm.getTime()>=ATUALIZAR_MS)atualizar()});
+window.addEventListener('beforeprint',function(){S.imprimindo=true});
+window.addEventListener('afterprint',function(){S.imprimindo=false});
 function renderLogin(){
   el('app').innerHTML='<div class="login"><img src="logo-insiel.svg" alt="Insiel"><h1>Insiel Monitor</h1><p class="s">Portal do cliente</p>'+
   '<div id="f-in"><div class="fld"><label>E-mail</label><input id="li-email" type="email" autocomplete="username"></div>'+
@@ -514,7 +537,7 @@ async function sessao(session){
     var pref=S.perfis.filter(function(p){return p.papel==='cliente'})[0];
     S.perfil=pref||S.perfis[S.perfis.length-1];
     await carregarBase();render();
-    S.timer=setInterval(function(){if(S.view==='geral')carregarBase().then(render).catch(function(){})},120000);
+    S.timer=setInterval(atualizar,ATUALIZAR_MS);
   }catch(e){fail(e);el('app').innerHTML='<div class="login"><h1>Não foi possível carregar</h1><p class="s">'+esc(e.message)+'</p><button class="btn sec" style="width:100%" onclick="location.reload()">Tentar de novo</button></div>'}
 }
 sb.auth.onAuthStateChange(function(ev,session){if(ev==='INITIAL_SESSION'||ev==='SIGNED_IN'||ev==='SIGNED_OUT')sessao(session)});
