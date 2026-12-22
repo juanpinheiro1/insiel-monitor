@@ -75,7 +75,8 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .zona .u{font-size:12.5px;color:var(--muted)}
 .zona.clic{cursor:pointer;transition:border-color .12s,box-shadow .12s}
 .zona.clic:hover,.zona.clic:focus-visible{border-color:var(--brand);box-shadow:var(--shadow);outline:none}
-.zona .mais{font-size:12px;color:var(--brand);font-weight:600;margin-top:5px}
+.zona .mais,.kpi .mais{font-size:12px;color:var(--brand);font-weight:600;margin-top:5px}
+.kpi.clic{cursor:pointer;transition:border-color .12s} .kpi.clic:hover,.kpi.clic:focus-visible{border-color:var(--brand);outline:none}
 .rolavel{max-height:430px;overflow:auto}
 .rolavel th{position:sticky;top:0;background:var(--surface)}
 a.lnk{color:var(--brand-dark);font-weight:600;text-decoration:none} a.lnk:hover{text-decoration:underline}
@@ -121,7 +122,7 @@ var SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI
 var sb=window.supabase.createClient(SB_URL,SB_KEY,{db:{schema:'iot'}});
 
 var S={perfis:[],perfil:null,locais:[],local:null,view:'geral',disp:[],grand:{},zonas:[],zd:[],faixas:[],tarifas:[],periodos:[],eventos:[],
-       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,perZona:7,zonaSel:null,zonaVolta:'geral',zonaDados:null,charts:{},timer:null,cache:{}};
+       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,perZona:7,zonaSel:null,zonaVolta:'geral',zonaDados:null,perLux:7,perCirc:7,histSel:null,histVolta:'geral',histDados:null,charts:{},timer:null,cache:{}};
 var VIEWS=[['geral','Visão geral'],['energia','Energia'],['iluminacao','Iluminação'],['conforto','Conforto'],['critico','Estoque crítico'],['portas','Portas'],['relatorios','Relatórios']];
 
 // ---------- utilitários ----------
@@ -188,6 +189,23 @@ async function carregarDiario(dias){
 async function leituras(dispId,codigo,desde,limite){
   return q(sb.from('leituras').select('valor,valor_texto,instante').eq('dispositivo_id',dispId).eq('codigo',codigo).gte('instante',desde.toISOString()).order('instante').limit(limite||5000));
 }
+// períodos longos: a API devolve no máximo 1000 linhas por chamada, então a busca é feita em páginas
+async function paginas(consulta,teto){
+  var out=[],pg=1000;
+  for(var i=0;i<(teto||20000);i+=pg){var r=await q(consulta().range(i,i+pg-1));out=out.concat(r);if(r.length<pg)break}
+  return out;
+}
+function leiturasTodas(dispId,codigo,desde){
+  return paginas(function(){return sb.from('leituras').select('valor,valor_texto,instante').eq('dispositivo_id',dispId).eq('codigo',codigo).gte('instante',desde.toISOString()).order('instante')});
+}
+function consumoHoras(dispId,desde){
+  return paginas(function(){return sb.from('consumo_horario').select('hora,kwh,kw_max').eq('dispositivo_id',dispId).gte('hora',desde.toISOString()).order('hora')});
+}
+function consumoDias(dispId,desdeDia){
+  return q(sb.from('v_consumo_diario').select('dia,kwh,kw_max,horas').eq('dispositivo_id',dispId).gte('dia',desdeDia).order('dia'));
+}
+// interrompe a linha do gráfico onde passou mais tempo que o limite sem leitura
+function quebrar(ps,limMs){var o=[],k=0;ps.forEach(function(p,i){if(i&&p.x-ps[i-1].x>limMs){o.push({x:(p.x+ps[i-1].x)/2,y:null});k++}o.push(p)});return {pts:o,n:k}}
 
 // ---------- estrutura ----------
 function render(){
@@ -198,12 +216,12 @@ function render(){
   if(S.locais.length>1)h+='<select onchange="A.local(this.value)" title="Unidade">'+S.locais.map(function(l){return '<option value="'+l.id+'"'+(S.local&&l.id===S.local.id?' selected':'')+'>'+esc(l.nome)+'</option>'}).join('')+'</select>';
   else h+='<div class="l">'+esc(S.local?S.local.nome:'')+'</div>';
   h+='</div><button class="btn sec sm" onclick="A.sair()">Sair</button></div></div>'+
-    '<nav><div class="in">'+VIEWS.map(function(v){return '<button class="'+(S.view===v[0]||(S.view==='zona'&&v[0]===S.zonaVolta)?'on':'')+'" onclick="A.ir(\''+v[0]+'\')">'+v[1]+'</button>'}).join('')+'</div></nav>'+
+    '<nav><div class="in">'+VIEWS.map(function(v){return '<button class="'+(S.view===v[0]||(S.view==='zona'&&v[0]===S.zonaVolta)||((S.view==='lux'||S.view==='circuito')&&v[0]===S.histVolta)?'on':'')+'" onclick="A.ir(\''+v[0]+'\')">'+v[1]+'</button>'}).join('')+'</div></nav>'+
     '<main><div class="cab-imp">'+esc(S.perfil.cliente)+' · '+esc(S.local?S.local.nome:'')+' · emitido em '+new Date().toLocaleString('pt-BR')+'</div><div id="main"><div class="empty">Carregando…</div></div>'+
     '<div class="rodape">Insiel Tecnologia Eletrônica · atualização automática a cada 2 minutos'+(S.atualizadoEm?' · última às '+S.atualizadoEm.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'')+' · horários no fuso do seu navegador</div></main>';
   el('app').innerHTML=h;
   if(!S.local){el('main').innerHTML='<div class="panel empty">Nenhuma unidade cadastrada para este cliente.</div>';return}
-  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,zona:vZona,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
+  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,zona:vZona,lux:vLux,circuito:vCircuito,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
 }
 // ---------- atualização automática ----------
 // Recarrega os dados e redesenha a tela aberta, mantendo a posição da rolagem. Não roda com a aba em segundo plano,
@@ -339,10 +357,10 @@ async function vEnergia(){
   var cs=circuitos(),box=el('circ');
   if(!cs.length){box.innerHTML='<div class="muted small">Nenhum circuito medido.</div>';return}
   var rs=await q(sb.from('v_consumo_diario').select('dispositivo_id,kwh,kw_max').in('dispositivo_id',cs.map(function(c){return c.id})).gte('dia',isoDia(diasAtras(S.perEnergia))));
-  var linhas=cs.map(function(c){var k=0,mx=null;rs.forEach(function(r){if(r.dispositivo_id===c.id){k+=Number(r.kwh);if(r.kw_max!=null&&(mx==null||Number(r.kw_max)>mx))mx=Number(r.kw_max)}});return {nome:nomeLimpo(c.nome),kwh:k,max:mx,ligado:c.estado_atual&&c.estado_atual.switch}});
+  var linhas=cs.map(function(c){var k=0,mx=null;rs.forEach(function(r){if(r.dispositivo_id===c.id){k+=Number(r.kwh);if(r.kw_max!=null&&(mx==null||Number(r.kw_max)>mx))mx=Number(r.kw_max)}});return {id:c.id,nome:nomeLimpo(c.nome),kwh:k,max:mx,ligado:c.estado_atual&&c.estado_atual.switch}});
   var somaC=linhas.reduce(function(s,x){return s+x.kwh},0);
   if(!box)return;
-  box.innerHTML='<div class="tblwrap"><table><tr><th>Circuito</th><th class="n">kWh</th><th class="n">% da loja</th><th>Agora</th></tr>'+linhas.map(function(x){return '<tr><td>'+esc(x.nome)+'</td><td class="n">'+n(x.kwh,1)+'</td><td class="n">'+(tot>0?n(x.kwh/tot*100,1)+'%':'–')+'</td><td>'+(x.ligado===true?'<span class="chip ok">ligado</span>':x.ligado===false?'<span class="chip muted">desligado</span>':'–')+'</td></tr>'}).join('')+
+  box.innerHTML='<div class="tblwrap"><table><tr><th>Circuito</th><th class="n">kWh</th><th class="n">% da loja</th><th>Agora</th></tr>'+linhas.map(function(x){return '<tr><td>'+lnkHist('circuito',x.id,x.nome)+'</td><td class="n">'+n(x.kwh,1)+'</td><td class="n">'+(tot>0?n(x.kwh/tot*100,1)+'%':'–')+'</td><td>'+(x.ligado===true?'<span class="chip ok">ligado</span>':x.ligado===false?'<span class="chip muted">desligado</span>':'–')+'</td></tr>'}).join('')+
     '<tr><td><b>Iluminação medida</b></td><td class="n"><b>'+n(somaC,1)+'</b></td><td class="n"><b>'+(tot>0?n(somaC/tot*100,1)+'%':'–')+'</b></td><td></td></tr>'+
     '<tr><td>Demais cargas (climatização, refrigeração e outras)</td><td class="n">'+n(Math.max(0,tot-somaC),1)+'</td><td class="n">'+(tot>0?n(Math.max(0,tot-somaC)/tot*100,1)+'%':'–')+'</td><td></td></tr></table></div>';
 }
@@ -351,19 +369,19 @@ function seg(chave,ops,view){return '<div class="seg">'+ops.map(function(o){retu
 // ---------- Iluminação ----------
 function luzHtml(){
   return sensoresLuz().map(function(d){var v=d.estado_atual?d.estado_atual.bright_value:null;
-    return '<div class="zona"><div class="n">Luz natural · '+esc(nomeLimpo(d.nome).replace(/^Lux\s+/,''))+'</div><div class="v">'+n(v,0)+' <span class="u">lux</span></div><div class="u">'+ago(d.ultima_leitura_em)+'</div></div>'}).join('')+
+    return '<div class="zona clic" '+clique("A.hist('lux','"+d.id+"')",'Ver o histórico de '+nomeLimpo(d.nome))+'><div class="n">Luz natural · '+esc(nomeLimpo(d.nome).replace(/^Lux\s+/,''))+'</div><div class="v">'+n(v,0)+' <span class="u">lux</span></div><div class="u">'+ago(d.ultima_leitura_em)+'</div><div class="mais noprint">ver histórico ›</div></div>'}).join('')+
     circuitos().map(function(c){var on=c.estado_atual&&c.estado_atual.switch;
-    return '<div class="zona"><div class="n">'+esc(nomeLimpo(c.nome))+'</div><div class="v" style="font-size:18px">'+(on===true?'Ligado':on===false?'Desligado':'–')+'</div><div class="u">'+(c.estado_atual&&c.estado_atual.cur_power!=null?n(c.estado_atual.cur_power,0)+' W agora':'')+'</div></div>'}).join('');
+    return '<div class="zona clic" '+clique("A.hist('circuito','"+c.id+"')",'Ver o histórico de '+nomeLimpo(c.nome))+'><div class="n">'+esc(nomeLimpo(c.nome))+'</div><div class="v" style="font-size:18px">'+(on===true?'Ligado':on===false?'Desligado':'–')+'</div><div class="u">'+(c.estado_atual&&c.estado_atual.cur_power!=null?n(c.estado_atual.cur_power,0)+' W agora':'')+'</div><div class="mais noprint">ver histórico ›</div></div>'}).join('');
 }
 async function vIluminacao(){
   var lx=sensoresLuz(),cs=circuitos();
   var h='<div class="row between" style="margin-bottom:12px"><div><h1>Iluminação</h1><div class="small muted">Luz natural junto à vitrine e circuitos de iluminação medidos</div></div>'+seg('perLuz',[[1,'24 horas'],[7,'7 dias']],'iluminacao')+'</div>';
   if(!lx.length&&!cs.length){el('main').innerHTML=h+'<div class="panel empty">Nenhum sensor de luminosidade ou circuito de iluminação nesta unidade.</div>';return}
   var ligados=cs.filter(function(c){return c.estado_atual&&c.estado_atual.switch===true}).length;
-  h+='<div class="kpis">'+lx.map(function(d){var v=d.estado_atual?d.estado_atual.bright_value:null;return '<div class="kpi"><div class="l">Luz natural agora</div><div class="v">'+n(v,0)+'<small>lux</small></div><div class="d">'+esc(nomeLimpo(d.nome))+' · '+ago(d.ultima_leitura_em)+'</div></div>'}).join('')+
+  h+='<div class="kpis">'+lx.map(function(d){var v=d.estado_atual?d.estado_atual.bright_value:null;return '<div class="kpi clic" '+clique("A.hist('lux','"+d.id+"')",'Ver o histórico de '+nomeLimpo(d.nome))+'><div class="l">Luz natural agora</div><div class="v">'+n(v,0)+'<small>lux</small></div><div class="d">'+esc(nomeLimpo(d.nome))+' · '+ago(d.ultima_leitura_em)+'</div><div class="mais noprint">ver histórico ›</div></div>'}).join('')+
     (cs.length?'<div class="kpi"><div class="l">Circuitos ligados</div><div class="v">'+ligados+'<small>de '+cs.length+'</small></div><div class="d">iluminação medida</div></div><div class="kpi"><div class="l">Consumo da iluminação</div><div class="v" id="k-luz">–</div><div class="d" id="k-luz-d">no período selecionado</div></div>':'')+'</div>';
   if(lx.length)h+='<div class="panel"><h2>Luz natural (lux)</h2><div class="chart"><canvas id="g-lux"></canvas></div><div id="g-lux-vazio"></div><p class="small muted" style="margin:8px 0 0">'+(S.perLuz===1?'Média a cada 10 minutos.':'Média por hora.')+' É esta medida que permite apagar a luz da vitrine quando há claridade suficiente.</p></div>';
-  if(cs.length)h+='<div class="panel"><h2>Circuitos de iluminação</h2><div id="t-luz"><div class="empty">Carregando…</div></div></div>';
+  if(cs.length)h+='<div class="panel"><div class="row between"><h2 style="margin:0 0 10px">Circuitos de iluminação</h2><span class="small muted noprint">clique no nome do circuito para ver o histórico</span></div><div id="t-luz"><div class="empty">Carregando…</div></div></div>';
   el('main').innerHTML=h;
   var fim=new Date(),ini=new Date(fim.getTime()-S.perLuz*864e5);
   if(lx.length){
@@ -386,7 +404,7 @@ async function vIluminacao(){
     if(!el('t-luz'))return;
     el('k-luz').innerHTML=n(tot,1)+'<small>kWh</small>';el('k-luz-d').textContent=(t?reais(tot*t)+' · ':'')+(S.perLuz===1?'desde ontem':'últimos 7 dias');
     el('t-luz').innerHTML='<div class="tblwrap"><table><tr><th>Circuito</th><th>Agora</th><th class="n">Potência agora</th><th class="n">kWh no período</th><th class="n">Maior demanda</th></tr>'+linhas.map(function(x){var e=x.c.estado_atual||{};
-      return '<tr><td>'+esc(nomeLimpo(x.c.nome))+'</td><td>'+(e.switch===true?'<span class="chip ok">ligado</span>':e.switch===false?'<span class="chip muted">desligado</span>':'–')+'</td><td class="n">'+(e.cur_power!=null?n(e.cur_power,0)+' W':'–')+'</td><td class="n">'+n(x.kwh,2)+'</td><td class="n">'+(x.max!=null?n(x.max,2)+' kW':'–')+'</td></tr>'}).join('')+'</table></div>';
+      return '<tr><td>'+lnkHist('circuito',x.c.id,nomeLimpo(x.c.nome))+'</td><td>'+(e.switch===true?'<span class="chip ok">ligado</span>':e.switch===false?'<span class="chip muted">desligado</span>':'–')+'</td><td class="n">'+(e.cur_power!=null?n(e.cur_power,0)+' W':'–')+'</td><td class="n">'+n(x.kwh,2)+'</td><td class="n">'+(x.max!=null?n(x.max,2)+' kW':'–')+'</td></tr>'}).join('')+'</table></div>';
   }
 }
 
@@ -428,7 +446,7 @@ async function vZona(){
     '<div class="grid2"><div class="panel"><div class="row between"><h2 style="margin:0">Leituras coletadas</h2><button class="btn sec sm noprint" onclick="A.exportarZona()">Baixar planilha</button></div><div id="z-leit" class="tblwrap rolavel" style="margin-top:10px"><div class="empty">Carregando…</div></div></div>'+
     '<div class="panel"><h2>Resumo por dia</h2><div id="z-dias" class="tblwrap rolavel"><div class="empty">Carregando…</div></div></div></div>';
   var agora=new Date(),desde=new Date(agora.getTime()-S.perZona*864e5),sel=S.zonaSel,per=S.perZona;
-  var r=await Promise.all([leituras(d.id,'va_temperature',desde),leituras(d.id,'va_humidity',desde),
+  var r=await Promise.all([leiturasTodas(d.id,'va_temperature',desde),leiturasTodas(d.id,'va_humidity',desde),
     q(sb.rpc('resumo_diario',{p_dispositivo_id:d.id,p_codigo:'va_temperature',p_inicio:isoDia(desde),p_fim:isoDia(agora)}))]);
   if(!el('zk')||S.zonaSel!==sel||S.perZona!==per)return;           // a pessoa já saiu desta tela
   function pontos(ls){return ls.filter(function(p){return p.valor!=null}).map(function(p){return {x:new Date(p.instante).getTime(),y:Number(p.valor)}})}
@@ -458,6 +476,100 @@ async function vZona(){
   S.zonaDados={zona:z.nome,sensor:nomeLimpo(d.nome),per:per,linhas:linhas};
   el('z-leit').innerHTML=linhas.length?'<table><tr><th>Data e hora</th><th class="n">Temperatura</th><th class="n">Umidade</th></tr>'+linhas.map(function(l){return '<tr><td>'+dataHora(l.t)+'</td><td class="n">'+(l.te!=null?n(l.te)+' °C':'–')+'</td><td class="n">'+(l.um!=null?n(l.um,0)+'%':'–')+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras no período.</div>';
   el('z-dias').innerHTML=dias.length?'<table><tr><th>Dia</th><th class="n">Mínima</th><th class="n">Média</th><th class="n">Máxima</th><th class="n">Leituras</th></tr>'+dias.slice().reverse().map(function(x){return '<tr><td>'+dataBR(x.dia)+'</td><td class="n">'+n(x.minimo)+'</td><td class="n">'+n(x.media)+'</td><td class="n">'+n(x.maximo)+'</td><td class="n">'+x.leituras+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras.</div>';
+}
+
+// ---------- Histórico do sensor de luz e de cada circuito de iluminação ----------
+function lnkHist(view,id,nome){return '<a class="lnk" href="#" title="Ver o histórico de '+esc(nome)+'" onclick="A.hist(\''+view+'\',\''+id+'\');return false">'+esc(nome)+'</a>'}
+function cabHist(titulo,sub,chave,view){
+  var volta={geral:'Visão geral',iluminacao:'Iluminação',energia:'Energia'}[S.histVolta]||'Visão geral';
+  return '<button class="btn sec sm noprint" style="margin-bottom:10px" onclick="A.ir(\''+S.histVolta+'\')">‹ Voltar para '+volta+'</button>'+
+    '<div class="row between" style="margin-bottom:12px"><div><h1>'+esc(titulo)+'</h1><div class="small muted">'+esc(sub)+'</div></div>'+seg(chave,[[1,'24 horas'],[7,'7 dias'],[30,'30 dias'],[90,'90 dias']],view)+'</div>';
+}
+// períodos ligados a partir das leituras de estado; se a coleta parou por mais que o limite com o circuito ligado, o período é fechado na última leitura
+function ligados(ls,fim,limMs){
+  var out=[],ini=null,ult=null;
+  function corta(){out.push({ini:ini,fim:ult,min:(ult-ini)/60000,aberta:false,cortado:true});ini=null}
+  ls.forEach(function(l){if(l.valor==null)return;var a=Number(l.valor)===1,t=new Date(l.instante).getTime();
+    if(ini!=null&&t-ult>limMs)corta();
+    if(a&&ini==null)ini=t;else if(!a&&ini!=null){out.push({ini:ini,fim:t,min:(t-ini)/60000,aberta:false});ini=null}
+    ult=t});
+  if(ini!=null){if(fim-ult>limMs)corta();else out.push({ini:ini,fim:fim,min:(fim-ini)/60000,aberta:true})}
+  return out;
+}
+function eixoTempo(ini,fim,curto){
+  return {type:'linear',min:ini,max:fim,ticks:{color:css('--muted'),maxTicksLimit:8,callback:curto?function(v){return new Date(v).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}:function(v){return new Date(v).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})}},grid:{display:false}};
+}
+async function vLux(){
+  var d=dispById(S.histSel);
+  if(!d||d.local_id!==S.local.id||tipo(d)!=='tuya:ldcg'){S.view=S.histVolta||'geral';return render()}
+  var per=S.perLux,sel=S.histSel,passo=per===1?10:per===90?180:60,rot=per===1?'a cada 10 minutos':per===90?'a cada 3 horas':'por hora';
+  el('main').innerHTML=cabHist('Luz natural · '+nomeLimpo(d.nome).replace(/^Lux\s+/,''),'Histórico das leituras do sensor '+nomeLimpo(d.nome),'perLux','lux')+
+    '<div class="kpis" id="lk"></div>'+
+    '<div class="panel"><h2>Luz natural (lux)</h2><div class="chart"><canvas id="g-luxh"></canvas></div><div id="g-luxh-vazio"></div><p class="small muted" id="g-luxh-nota" style="margin:8px 0 0"></p></div>'+
+    '<div class="grid2"><div class="panel"><div class="row between"><h2 style="margin:0">Leituras coletadas</h2><button class="btn sec sm noprint" onclick="A.exportarHist()">Baixar planilha</button></div><div id="l-leit" class="tblwrap rolavel" style="margin-top:10px"><div class="empty">Carregando…</div></div></div>'+
+    '<div class="panel"><h2>Resumo por dia</h2><div id="l-dias" class="tblwrap rolavel"><div class="empty">Carregando…</div></div></div></div>';
+  var agora=new Date(),desde=new Date(agora.getTime()-per*864e5);
+  var r=await Promise.all([q(sb.rpc('serie',{p_dispositivo_id:d.id,p_codigo:'bright_value',p_inicio:desde.toISOString(),p_fim:agora.toISOString(),p_minutos:passo})),
+    q(sb.rpc('resumo_diario',{p_dispositivo_id:d.id,p_codigo:'bright_value',p_inicio:isoDia(desde),p_fim:isoDia(agora)}))]);
+  if(!el('lk')||S.view!=='lux'||S.histSel!==sel||S.perLux!==per)return;
+  var bs=r[0].filter(function(x){return x.media!=null}).map(function(x){return {x:new Date(x.instante).getTime(),y:Number(x.media),mn:Number(x.minimo),mx:Number(x.maximo),k:Number(x.leituras)||0}}),dias=r[1];
+  var tot=0,soma=0,pico=null;bs.forEach(function(b){tot+=b.k;soma+=b.y*b.k;if(!pico||b.mx>pico.mx)pico=b});
+  var v=d.estado_atual?d.estado_atual.bright_value:null;
+  el('lk').innerHTML='<div class="kpi"><div class="l">Agora</div><div class="v">'+n(v,0)+'<small>lux</small></div><div class="d">'+ago(d.ultima_leitura_em)+'</div></div>'+
+    '<div class="kpi"><div class="l">Máxima no período</div><div class="v">'+(pico?n(pico.mx,0):'–')+'<small>lux</small></div><div class="d">'+(pico?'em '+dataHora(pico.x):'sem leituras')+'</div></div>'+
+    '<div class="kpi"><div class="l">Média no período</div><div class="v">'+(tot?n(soma/tot,0):'–')+'<small>lux</small></div><div class="d">dia e noite, todas as leituras</div></div>'+
+    '<div class="kpi"><div class="l">Leituras no período</div><div class="v">'+n(tot,0)+'</div><div class="d">'+(dias.length?'em '+dias.length+' dia(s)':'sem leituras')+'</div></div>';
+  if(bs.length){
+    var qb=quebrar(bs.map(function(b){return {x:b.x,y:b.y}}),Math.max(3*36e5,passo*60000*2.5));
+    grafico('g-luxh',{type:'line',data:{datasets:[{label:'Luz natural',data:qb.pts,borderColor:CORES[3],backgroundColor:CORES[3]+'22',fill:true,borderWidth:2,pointRadius:0,tension:.25}]},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:false,interaction:{mode:'nearest',axis:'x',intersect:false},plugins:{legend:{display:false},tooltip:{callbacks:{title:function(c){return dataHora(c[0].parsed.x)},label:function(c){return n(c.parsed.y,0)+' lux'}}}},
+        scales:{x:eixoTempo(desde.getTime(),agora.getTime(),per<=1),y:{beginAtZero:true,ticks:{color:css('--muted')},grid:{color:css('--line')}}}}});
+    el('g-luxh-nota').textContent='Média '+rot+'.'+(qb.n?' Os trechos sem linha são períodos em que não houve coleta.':'');
+  }else{el('g-luxh').parentNode.style.display='none';el('g-luxh-vazio').innerHTML='<div class="empty">Sem leituras no período.</div>'}
+  var linhas=bs.slice().reverse();
+  S.histDados={arquivo:'historico_'+nomeLimpo(d.nome).replace(/\s+/g,'_')+'_'+per+'d.csv',cab:['Sensor','Data','Hora','Média (lux)','Mínima (lux)','Máxima (lux)','Leituras'],
+    linhas:bs.map(function(b){var t=new Date(b.x);return [nomeLimpo(d.nome),t.toLocaleDateString('pt-BR'),t.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),dec(b.y),dec(b.mn),dec(b.mx),b.k]})};
+  el('l-leit').innerHTML=linhas.length?'<table><tr><th>Data e hora</th><th class="n">Média</th><th class="n">Mínima</th><th class="n">Máxima</th><th class="n">Leituras</th></tr>'+linhas.map(function(b){return '<tr><td>'+dataHora(b.x)+'</td><td class="n">'+n(b.y,0)+'</td><td class="n">'+n(b.mn,0)+'</td><td class="n">'+n(b.mx,0)+'</td><td class="n">'+b.k+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras no período.</div>';
+  if(linhas.length)el('l-leit').insertAdjacentHTML('afterend','<p class="small muted" style="margin:8px 0 0">Valores em lux, agrupados '+rot+'. A lista com cada leitura sai em Relatórios, em "Leituras de um sensor".</p>');
+  el('l-dias').innerHTML=dias.length?'<table><tr><th>Dia</th><th class="n">Média</th><th class="n">Máxima</th><th class="n">Leituras</th></tr>'+dias.slice().reverse().map(function(x){return '<tr><td>'+dataBR(x.dia)+'</td><td class="n">'+n(x.media,0)+'</td><td class="n">'+n(x.maximo,0)+'</td><td class="n">'+x.leituras+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras.</div>';
+}
+async function vCircuito(){
+  var d=dispById(S.histSel);
+  if(!d||d.local_id!==S.local.id||tipo(d)!=='tuya:dlq'){S.view=S.histVolta||'geral';return render()}
+  var per=S.perCirc,sel=S.histSel,agora=new Date(),desde=per===1?new Date(agora.getTime()-864e5):diasAtras(per),nome=nomeLimpo(d.nome);
+  el('main').innerHTML=cabHist(nome,'Histórico de consumo e de funcionamento do circuito','perCirc','circuito')+
+    '<div class="kpis" id="ck"></div>'+
+    '<div class="panel"><h2>'+(per===1?'Consumo por hora (kWh)':'Consumo por dia (kWh)')+'</h2><div class="chart sm"><canvas id="g-cc"></canvas></div><div id="g-cc-vazio"></div></div>'+
+    '<div class="panel"><h2>Potência (W)</h2><div class="chart sm"><canvas id="g-cp"></canvas></div><div id="g-cp-vazio"></div><p class="small muted" id="g-cp-nota" style="margin:8px 0 0" hidden>Os trechos sem linha são períodos em que não houve coleta.</p></div>'+
+    '<div class="grid2"><div class="panel"><div class="row between"><h2 style="margin:0">Consumo por hora</h2><button class="btn sec sm noprint" onclick="A.exportarHist()">Baixar planilha</button></div><div id="c-horas" class="tblwrap rolavel" style="margin-top:10px"><div class="empty">Carregando…</div></div></div>'+
+    '<div class="panel"><h2>Consumo por dia</h2><div id="c-dias" class="tblwrap rolavel"><div class="empty">Carregando…</div></div></div></div>'+
+    '<div class="panel" style="margin-top:14px"><h2>Períodos em que o circuito ficou ligado</h2><div id="c-lig" class="tblwrap rolavel"><div class="empty">Carregando…</div></div></div>';
+  var r=await Promise.all([consumoHoras(d.id,desde),consumoDias(d.id,isoDia(desde)),leiturasTodas(d.id,'cur_power',desde),leiturasTodas(d.id,'switch',desde)]);
+  if(!el('ck')||S.view!=='circuito'||S.histSel!==sel||S.perCirc!==per)return;
+  var hs=r[0],ds=r[1],pw=r[2].filter(function(p){return p.valor!=null}).map(function(p){return {x:new Date(p.instante).getTime(),y:Number(p.valor)}}),lig=ligados(r[3],agora.getTime(),3*36e5),e=d.estado_atual||{};
+  var tot=0,custo=0,temTarifa=false,pico=null;hs.forEach(function(h){var k=Number(h.kwh)||0,t=tarifaEm(isoDia(new Date(h.hora)));tot+=k;if(t){custo+=k*t;temTarifa=true}if(h.kw_max!=null&&(!pico||Number(h.kw_max)>Number(pico.kw_max)))pico=h});
+  var minLig=lig.reduce(function(s,a){return s+a.min},0);
+  el('ck').innerHTML='<div class="kpi '+(e.switch===true?'ok':'')+'"><div class="l">Agora</div><div class="v">'+(e.switch===true?'Ligado':e.switch===false?'Desligado':'–')+'</div><div class="d">'+(e.cur_power!=null?n(e.cur_power,0)+' W · ':'')+ago(d.ultima_leitura_em)+'</div></div>'+
+    '<div class="kpi"><div class="l">'+(per===1?'Consumo nas últimas 24 horas':'Consumo no período')+'</div><div class="v">'+n(tot,1)+'<small>kWh</small></div><div class="d">'+(temTarifa?reais(custo)+' estimados':'tarifa não cadastrada')+'</div></div>'+
+    '<div class="kpi"><div class="l">Tempo ligado</div><div class="v" style="font-size:20px">'+(r[3].length?duracao(minLig):'–')+'</div><div class="d">'+(r[3].length?lig.length+' acionamento(s) no período':'sem registro do estado')+'</div></div>'+
+    '<div class="kpi"><div class="l">Maior demanda</div><div class="v">'+(pico?n(pico.kw_max,2):'–')+'<small>kW</small></div><div class="d">'+(pico?'em '+dataHora(pico.hora):'sem registro')+'</div></div>';
+  var barras=per===1?hs.map(function(h){return {r:String(new Date(h.hora).getHours()).padStart(2,'0')+'h',k:Number(h.kwh)||0,dia:isoDia(new Date(h.hora))}}):ds.map(function(x){return {r:dataBR(x.dia),k:Number(x.kwh)||0,dia:x.dia}});
+  if(barras.length)grafico('g-cc',{type:'bar',data:{labels:barras.map(function(b){return b.r}),datasets:[{data:barras.map(function(b){return b.k}),backgroundColor:css('--brand'),borderRadius:3}]},
+    options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:function(c){var b=barras[c.dataIndex],t=tarifaEm(b.dia);return n(c.parsed.y,2)+' kWh'+(t?' · '+reais(c.parsed.y*t):'')}}}},scales:eixos()}});
+  else{el('g-cc').parentNode.style.display='none';el('g-cc-vazio').innerHTML='<div class="empty">Sem consumo registrado no período.</div>'}
+  if(pw.length){
+    var qb=quebrar(pw.concat([{x:agora.getTime(),y:pw[pw.length-1].y}]),3*36e5);
+    grafico('g-cp',{type:'line',data:{datasets:[{label:'Potência',data:qb.pts,borderColor:CORES[2],backgroundColor:CORES[2]+'22',fill:true,borderWidth:2,pointRadius:0,stepped:true}]},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:false,interaction:{mode:'nearest',axis:'x',intersect:false},plugins:{legend:{display:false},tooltip:{callbacks:{title:function(c){return dataHora(c[0].parsed.x)},label:function(c){return n(c.parsed.y,0)+' W'}}}},
+        scales:{x:eixoTempo(desde.getTime(),agora.getTime(),per<=1),y:{beginAtZero:true,ticks:{color:css('--muted')},grid:{color:css('--line')}}}}});
+    el('g-cp-nota').hidden=!qb.n;
+  }else{el('g-cp').parentNode.style.display='none';el('g-cp-vazio').innerHTML='<div class="empty">Sem leituras de potência no período.</div>'}
+  S.histDados={arquivo:'consumo_'+nome.replace(/\s+/g,'_')+'_'+per+'d.csv',cab:['Circuito','Data','Hora','kWh','Demanda máxima (kW)'],
+    linhas:hs.map(function(h){var t=new Date(h.hora);return [nome,t.toLocaleDateString('pt-BR'),String(t.getHours()).padStart(2,'0')+':00',dec(h.kwh),dec(h.kw_max)]})};
+  el('c-horas').innerHTML=hs.length?'<table><tr><th>Data e hora</th><th class="n">kWh</th><th class="n">Demanda máxima</th></tr>'+hs.slice().reverse().map(function(h){return '<tr><td>'+dataHora(h.hora)+'</td><td class="n">'+n(h.kwh,2)+'</td><td class="n">'+(h.kw_max!=null?n(h.kw_max,2)+' kW':'–')+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem consumo registrado no período.</div>';
+  el('c-dias').innerHTML=ds.length?'<table><tr><th>Dia</th><th class="n">kWh</th><th class="n">Custo</th><th class="n">Maior demanda</th></tr>'+ds.slice().reverse().map(function(x){var t=tarifaEm(x.dia);return '<tr><td>'+dataBR(x.dia)+'</td><td class="n">'+n(x.kwh,1)+'</td><td class="n">'+(t?reais(Number(x.kwh)*t):'–')+'</td><td class="n">'+(x.kw_max!=null?n(x.kw_max,2)+' kW':'–')+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem consumo registrado.</div>';
+  el('c-lig').innerHTML=!r[3].length?'<div class="muted small">Sem registro do estado do circuito no período.</div>':lig.length?'<table><tr><th>Ligou em</th><th>Desligou em</th><th class="n">Duração</th></tr>'+lig.slice().reverse().map(function(a){return '<tr><td>'+dataHora(a.ini)+'</td><td>'+(a.aberta?'<span class="chip ok">ainda ligado</span>':a.cortado?dataHora(a.fim)+' <span class="chip warn">coleta interrompida</span>':dataHora(a.fim))+'</td><td class="n">'+duracao(a.min)+'</td></tr>'}).join('')+'</table>':'<div class="aviso ok"><div class="t">O circuito não ficou ligado no período</div></div>';
+  if(lig.length)el('c-lig').insertAdjacentHTML('afterend','<p class="small muted" style="margin:8px 0 0">Horários tirados das leituras de estado do circuito. Se o circuito já estava ligado no início do período, o primeiro horário é o da primeira leitura.'+(lig.some(function(a){return a.cortado})?' Onde a coleta foi interrompida com o circuito ligado, o tempo é contado só até a última leitura recebida.':'')+'</p>');
 }
 
 // ---------- Estoque crítico ----------
@@ -563,6 +675,8 @@ window.A={
   sair:async function(){await sb.auth.signOut()},
   ir:function(v){S.view=v;render()},
   zona:function(id){S.zonaVolta=S.view==='conforto'?'conforto':S.view==='zona'?S.zonaVolta:'geral';S.zonaSel=id;S.zonaDados=null;S.view='zona';render();window.scrollTo(0,0)},
+  hist:function(view,id){S.histVolta=(S.view==='lux'||S.view==='circuito')?S.histVolta:(S.view==='iluminacao'||S.view==='energia')?S.view:'geral';S.histSel=id;S.histDados=null;S.view=view;render();window.scrollTo(0,0)},
+  exportarHist:function(){try{var z=S.histDados;if(!z||!z.linhas.length)throw new Error('Sem dados no período.');baixar(z.arquivo.normalize('NFD').replace(/[\u0300-\u036f]/g,''),[z.cab].concat(z.linhas))}catch(e){fail(e)}},
   exportarZona:function(){try{var z=S.zonaDados;if(!z||!z.linhas.length)throw new Error('Sem leituras no período.');
     baixar('historico_'+z.zona.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'_')+'_'+z.per+'d.csv',[['Zona','Sensor','Data','Hora','Temperatura (°C)','Umidade (%)']].concat(z.linhas.slice().reverse().map(function(l){var t=new Date(l.t);return [z.zona,z.sensor,t.toLocaleDateString('pt-BR'),t.toLocaleTimeString('pt-BR'),dec(l.te),dec(l.um)]})));
   }catch(e){fail(e)}},
