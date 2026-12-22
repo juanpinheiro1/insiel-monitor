@@ -73,6 +73,12 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .zona .n{font-size:12.5px;color:var(--muted)}
 .zona .v{font-family:'Sora';font-size:22px;font-weight:600;color:var(--ink)}
 .zona .u{font-size:12.5px;color:var(--muted)}
+.zona.clic{cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.zona.clic:hover,.zona.clic:focus-visible{border-color:var(--brand);box-shadow:var(--shadow);outline:none}
+.zona .mais{font-size:12px;color:var(--brand);font-weight:600;margin-top:5px}
+.rolavel{max-height:430px;overflow:auto}
+.rolavel th{position:sticky;top:0;background:var(--surface)}
+a.lnk{color:var(--brand-dark);font-weight:600;text-decoration:none} a.lnk:hover{text-decoration:underline}
 .aviso{border-left:4px solid var(--warn);background:var(--warn-soft);border-radius:0 9px 9px 0;padding:9px 13px;margin-bottom:8px;font-size:14px}
 .aviso.crit{border-color:var(--crit);background:var(--crit-soft)}
 .aviso.ok{border-color:var(--ok);background:var(--ok-soft)}
@@ -96,6 +102,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 @media print{
   .top .sp,.top .cli select,nav,.seg,.btn,.noprint{display:none!important}
   .top{position:static;border:0} body{background:#fff;font-size:12px} main{padding:0;max-width:none}
+  .rolavel{max-height:none;overflow:visible}
   .panel,.kpi{box-shadow:none;break-inside:avoid} .cab-imp{display:block;margin:6px 0 12px;font-size:12px;color:#444}
   .chart{height:220px}
 }
@@ -114,7 +121,7 @@ var SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI
 var sb=window.supabase.createClient(SB_URL,SB_KEY,{db:{schema:'iot'}});
 
 var S={perfis:[],perfil:null,locais:[],local:null,view:'geral',disp:[],grand:{},zonas:[],zd:[],faixas:[],tarifas:[],periodos:[],eventos:[],
-       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,charts:{},timer:null,cache:{}};
+       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,perZona:7,zonaSel:null,zonaVolta:'geral',zonaDados:null,charts:{},timer:null,cache:{}};
 var VIEWS=[['geral','Visão geral'],['energia','Energia'],['iluminacao','Iluminação'],['conforto','Conforto'],['critico','Estoque crítico'],['portas','Portas'],['relatorios','Relatórios']];
 
 // ---------- utilitários ----------
@@ -191,12 +198,12 @@ function render(){
   if(S.locais.length>1)h+='<select onchange="A.local(this.value)" title="Unidade">'+S.locais.map(function(l){return '<option value="'+l.id+'"'+(S.local&&l.id===S.local.id?' selected':'')+'>'+esc(l.nome)+'</option>'}).join('')+'</select>';
   else h+='<div class="l">'+esc(S.local?S.local.nome:'')+'</div>';
   h+='</div><button class="btn sec sm" onclick="A.sair()">Sair</button></div></div>'+
-    '<nav><div class="in">'+VIEWS.map(function(v){return '<button class="'+(S.view===v[0]?'on':'')+'" onclick="A.ir(\''+v[0]+'\')">'+v[1]+'</button>'}).join('')+'</div></nav>'+
+    '<nav><div class="in">'+VIEWS.map(function(v){return '<button class="'+(S.view===v[0]||(S.view==='zona'&&v[0]===S.zonaVolta)?'on':'')+'" onclick="A.ir(\''+v[0]+'\')">'+v[1]+'</button>'}).join('')+'</div></nav>'+
     '<main><div class="cab-imp">'+esc(S.perfil.cliente)+' · '+esc(S.local?S.local.nome:'')+' · emitido em '+new Date().toLocaleString('pt-BR')+'</div><div id="main"><div class="empty">Carregando…</div></div>'+
     '<div class="rodape">Insiel Tecnologia Eletrônica · atualização automática a cada 2 minutos'+(S.atualizadoEm?' · última às '+S.atualizadoEm.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'')+' · horários no fuso do seu navegador</div></main>';
   el('app').innerHTML=h;
   if(!S.local){el('main').innerHTML='<div class="panel empty">Nenhuma unidade cadastrada para este cliente.</div>';return}
-  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
+  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,zona:vZona,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
 }
 // ---------- atualização automática ----------
 // Recarrega os dados e redesenha a tela aberta, mantendo a posição da rolagem. Não roda com a aba em segundo plano,
@@ -209,11 +216,13 @@ async function atualizar(){
   try{
     await carregarBase();
     if(ocupado())return;                                 // a pessoa trocou de tela ou abriu uma lista enquanto carregava
+    var rol={};[].forEach.call(document.querySelectorAll('.rolavel[id]'),function(b){rol[b.id]=b.scrollTop});
     var y=window.scrollY,m=el('main'),alt=m?m.offsetHeight:0,p=render();
     m=el('main');if(m&&alt)m.style.minHeight=alt+'px';   // segura a altura enquanto a tela recarrega: a rolagem não salta
     window.scrollTo(0,y);
     await p;
     m=el('main');if(m)m.style.minHeight='';
+    Object.keys(rol).forEach(function(id){var b=el(id);if(b)b.scrollTop=rol[id]});
     window.scrollTo(0,y);
   }catch(e){console.warn('atualização automática falhou',e)}
   finally{S.atualizando=false}
@@ -242,7 +251,7 @@ async function vGeral(){
   if(!m){
     // unidade sem medidor de energia (ex.: só sensores): a temperatura vem primeiro
     var cr0=criticos();
-    el('main').innerHTML='<div class="grid2"><div class="panel"><h2>Temperatura agora</h2><div class="zonas">'+zonasHtml()+'</div><p class="small muted" style="margin:12px 0 0">O histórico de cada sensor está na aba Conforto.</p></div>'+
+    el('main').innerHTML='<div class="grid2"><div class="panel"><h2>Temperatura agora</h2><div class="zonas">'+zonasHtml()+'</div><p class="small muted noprint" style="margin:12px 0 0">Clique em um sensor para ver o histórico das leituras.</p></div>'+
       '<div class="panel"><h2>Atenção</h2>'+avisos()+'</div></div>'+
       (cr0.length?'<div class="panel" style="margin-top:14px"><div class="row between"><h2 style="margin:0">Estoque crítico</h2><button class="btn sec sm" onclick="A.ir(\'critico\')">Ver detalhes</button></div></div>':'')+
       '<p class="small muted" style="margin-top:12px">Esta unidade não tem medidor de energia instalado, por isso os números de consumo não aparecem.</p>';
@@ -255,12 +264,12 @@ async function vGeral(){
     '<div class="kpi '+eco.cls+'"><div class="l">Economia sobre a linha de base</div><div class="v">'+eco.valor+'</div><div class="d">'+eco.nota+'</div></div></div>';
   h+='<div class="grid2"><div class="panel"><div class="row between"><h2 style="margin:0">Consumo diário (kWh)</h2><span class="small muted">últimos 30 dias</span></div><div class="chart" style="margin-top:10px"><canvas id="g-dia"></canvas></div><div id="g-dia-vazio"></div></div>'+
     '<div class="panel"><h2>Atenção</h2>'+avisos()+'</div></div>';
-  h+='<div class="panel" style="margin-top:14px"><h2>Temperatura por zona</h2><div class="zonas">'+zonasHtml()+'</div></div>';
+  h+='<div class="panel" style="margin-top:14px"><div class="row between"><h2 style="margin:0">Temperatura por zona</h2><span class="small muted noprint">clique em uma zona para ver o histórico</span></div><div class="zonas" style="margin-top:10px">'+zonasHtml()+'</div></div>';
   if(sensoresLuz().length||circuitos().length)h+='<div class="panel"><div class="row between"><h2 style="margin:0">Iluminação</h2><button class="btn sec sm" onclick="A.ir(\'iluminacao\')">Ver detalhes</button></div><div class="zonas" style="margin-top:10px">'+luzHtml()+'</div></div>';
   var cr=criticos();
   if(cr.length)h+='<div class="panel"><div class="row between"><h2 style="margin:0">Estoque crítico</h2><button class="btn sec sm" onclick="A.ir(\'critico\')">Ver detalhes</button></div><div class="zonas" style="margin-top:10px">'+cr.map(function(x){
     var v=x.d.estado_atual?x.d.estado_atual[x.f.codigo]:null,fora=v!=null&&((x.f.maximo!=null&&v>x.f.maximo)||(x.f.minimo!=null&&v<x.f.minimo));
-    return '<div class="zona"><div class="n">'+esc(nomeLimpo(x.d.nome))+'</div><div class="v">'+n(v)+' <span class="u">°C</span></div><div>'+(v==null?'<span class="chip muted">sem dado</span>':fora?'<span class="chip crit">fora da faixa</span>':'<span class="chip ok">na faixa</span>')+' <span class="u">'+n(x.f.minimo,0)+' a '+n(x.f.maximo,0)+' °C</span></div><div class="u">'+ago(x.d.ultima_leitura_em)+'</div></div>'}).join('')+'</div></div>';
+    return '<div class="zona clic" '+clique("A.ir('critico')",'Ver os detalhes de '+nomeLimpo(x.d.nome))+'><div class="n">'+esc(nomeLimpo(x.d.nome))+'</div><div class="v">'+n(v)+' <span class="u">°C</span></div><div>'+(v==null?'<span class="chip muted">sem dado</span>':fora?'<span class="chip crit">fora da faixa</span>':'<span class="chip ok">na faixa</span>')+' <span class="u">'+n(x.f.minimo,0)+' a '+n(x.f.maximo,0)+' °C</span></div><div class="u">'+ago(x.d.ultima_leitura_em)+'</div></div>'}).join('')+'</div></div>';
   el('main').innerHTML=h;
   graficoDiario('g-dia',S.diario.slice(-30),false);
 }
@@ -269,8 +278,10 @@ function zonasHtml(){
   var zs=zonasLocal();
   if(!zs.length)return '<div class="muted small">Nenhum sensor de temperatura nesta unidade.</div>';
   return zs.map(function(z){var d=z.sensor_dispositivo_id?dispById(z.sensor_dispositivo_id):null,e=d&&d.estado_atual||{};
-    return '<div class="zona"><div class="n">'+esc(z.nome)+'</div><div class="v">'+n(e.va_temperature)+' <span class="u">°C</span></div><div class="u">umidade '+n(e.va_humidity,0)+'% · '+(d?ago(d.ultima_leitura_em):'sem sensor')+'</div></div>'}).join('');
+    return '<div class="zona clic" '+clique("A.zona('"+z.id+"')",'Ver o histórico de '+z.nome)+'><div class="n">'+esc(z.nome)+'</div><div class="v">'+n(e.va_temperature)+' <span class="u">°C</span></div><div class="u">umidade '+n(e.va_humidity,0)+'% · '+(d?ago(d.ultima_leitura_em):'sem sensor')+'</div><div class="mais noprint">ver histórico ›</div></div>'}).join('');
 }
+// atributos de um cartão clicável (mouse e teclado)
+function clique(acao,titulo){return 'role="button" tabindex="0" title="'+esc(titulo)+'" onclick="'+acao+'" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();'+acao+'}"'}
 function avisos(){
   var a=[],dl=doLocal();
   S.eventos.forEach(function(e){var d=e.dispositivo_id?dispById(e.dispositivo_id):null;if(d&&d.local_id!==S.local.id)return;
@@ -394,7 +405,7 @@ async function vConforto(){
     else{var rs=await q(sb.rpc('resumo_diario',{p_dispositivo_id:d.id,p_codigo:'va_temperature',p_inicio:isoDia(diasAtras(S.perConforto)),p_fim:isoDia(new Date())}));pts=rs.map(function(x){return {x:new Date(x.dia+'T12:00:00').getTime(),y:Number(x.media),mn:Number(x.minimo),mx:Number(x.maximo)}})}
     series.push({label:z.nome,data:pts,borderColor:CORES[i%CORES.length],backgroundColor:CORES[i%CORES.length],borderWidth:2,pointRadius:pts.length>80?0:2,tension:.25});
     var vs=pts.map(function(p){return p.y}),mn=pts.length?Math.min.apply(null,pts.map(function(p){return p.mn!=null?p.mn:p.y})):null,mx=pts.length?Math.max.apply(null,pts.map(function(p){return p.mx!=null?p.mx:p.y})):null;
-    linhas.push({z:z.nome,atual:d.estado_atual?d.estado_atual.va_temperature:null,um:d.estado_atual?d.estado_atual.va_humidity:null,mn:mn,mx:mx,md:vs.length?vs.reduce(function(a,b){return a+b},0)/vs.length:null,quando:d.ultima_leitura_em});
+    linhas.push({id:z.id,z:z.nome,atual:d.estado_atual?d.estado_atual.va_temperature:null,um:d.estado_atual?d.estado_atual.va_humidity:null,mn:mn,mx:mx,md:vs.length?vs.reduce(function(a,b){return a+b},0)/vs.length:null,quando:d.ultima_leitura_em});
   }
   if(!el('g-conf'))return;
   if(series.some(function(s){return s.data.length})){
@@ -402,7 +413,51 @@ async function vConforto(){
     grafico('g-conf',{type:'line',data:{datasets:series},options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:false,plugins:{legend:{labels:{color:css('--text'),boxWidth:12}},tooltip:{callbacks:{title:function(c){return dataHora(c[0].parsed.x)},label:function(c){return c.dataset.label+': '+n(c.parsed.y)+' °C'}}}},
       scales:{x:{type:'linear',ticks:{color:css('--muted'),maxTicksLimit:8,callback:fmt},grid:{display:false}},y:{ticks:{color:css('--muted')},grid:{color:css('--line')}}}}});
   }else{el('g-conf').parentNode.style.display='none';el('g-conf-vazio').innerHTML='<div class="empty">Sem leituras no período.</div>'}
-  el('t-conf').innerHTML='<div class="tblwrap"><table><tr><th>Zona</th><th class="n">Agora</th><th class="n">Mínima</th><th class="n">Média</th><th class="n">Máxima</th><th class="n">Umidade agora</th><th>Última leitura</th></tr>'+linhas.map(function(x){return '<tr><td>'+esc(x.z)+'</td><td class="n"><b>'+n(x.atual)+' °C</b></td><td class="n">'+n(x.mn)+'</td><td class="n">'+n(x.md)+'</td><td class="n">'+n(x.mx)+'</td><td class="n">'+n(x.um,0)+'%</td><td>'+ago(x.quando)+'</td></tr>'}).join('')+'</table></div>';
+  el('t-conf').innerHTML='<div class="tblwrap"><table><tr><th>Zona</th><th class="n">Agora</th><th class="n">Mínima</th><th class="n">Média</th><th class="n">Máxima</th><th class="n">Umidade agora</th><th>Última leitura</th></tr>'+linhas.map(function(x){return '<tr><td><a class="lnk" href="#" title="Ver o histórico de '+esc(x.z)+'" onclick="A.zona(\''+x.id+'\');return false">'+esc(x.z)+'</a></td><td class="n"><b>'+n(x.atual)+' °C</b></td><td class="n">'+n(x.mn)+'</td><td class="n">'+n(x.md)+'</td><td class="n">'+n(x.mx)+'</td><td class="n">'+n(x.um,0)+'%</td><td>'+ago(x.quando)+'</td></tr>'}).join('')+'</table></div>';
+}
+
+// ---------- Histórico de uma zona (aberto pelo cartão da Visão geral ou pela tabela do Conforto) ----------
+async function vZona(){
+  var z=zonasLocal().filter(function(x){return String(x.id)===String(S.zonaSel)})[0],d=z?dispById(z.sensor_dispositivo_id):null;
+  if(!z||!d){S.view=S.zonaVolta||'geral';return render()}          // trocou de unidade: a zona não existe aqui
+  var volta=S.zonaVolta==='conforto'?'Conforto':'Visão geral';
+  el('main').innerHTML='<button class="btn sec sm noprint" style="margin-bottom:10px" onclick="A.ir(\''+S.zonaVolta+'\')">‹ Voltar para '+volta+'</button>'+
+    '<div class="row between" style="margin-bottom:12px"><div><h1>Temperatura · '+esc(z.nome)+'</h1><div class="small muted">Histórico das leituras do sensor '+esc(nomeLimpo(d.nome))+'</div></div>'+seg('perZona',[[1,'24 horas'],[7,'7 dias'],[30,'30 dias'],[90,'90 dias']],'zona')+'</div>'+
+    '<div class="kpis" id="zk"></div>'+
+    '<div class="panel"><h2>Temperatura e umidade</h2><div class="chart"><canvas id="g-zona"></canvas></div><div id="g-zona-vazio"></div><p class="small muted" id="g-zona-nota" style="margin:8px 0 0" hidden>Os trechos sem linha são períodos em que não houve coleta.</p></div>'+
+    '<div class="grid2"><div class="panel"><div class="row between"><h2 style="margin:0">Leituras coletadas</h2><button class="btn sec sm noprint" onclick="A.exportarZona()">Baixar planilha</button></div><div id="z-leit" class="tblwrap rolavel" style="margin-top:10px"><div class="empty">Carregando…</div></div></div>'+
+    '<div class="panel"><h2>Resumo por dia</h2><div id="z-dias" class="tblwrap rolavel"><div class="empty">Carregando…</div></div></div></div>';
+  var agora=new Date(),desde=new Date(agora.getTime()-S.perZona*864e5),sel=S.zonaSel,per=S.perZona;
+  var r=await Promise.all([leituras(d.id,'va_temperature',desde),leituras(d.id,'va_humidity',desde),
+    q(sb.rpc('resumo_diario',{p_dispositivo_id:d.id,p_codigo:'va_temperature',p_inicio:isoDia(desde),p_fim:isoDia(agora)}))]);
+  if(!el('zk')||S.zonaSel!==sel||S.perZona!==per)return;           // a pessoa já saiu desta tela
+  function pontos(ls){return ls.filter(function(p){return p.valor!=null}).map(function(p){return {x:new Date(p.instante).getTime(),y:Number(p.valor)}})}
+  var te=pontos(r[0]),um=pontos(r[1]),dias=r[2],e=d.estado_atual||{};
+  var mn=null,mx=null,soma=0;te.forEach(function(p){soma+=p.y;if(!mn||p.y<mn.y)mn=p;if(!mx||p.y>mx.y)mx=p});
+  el('zk').innerHTML='<div class="kpi"><div class="l">Agora</div><div class="v">'+n(e.va_temperature)+'<small>°C</small></div><div class="d">umidade '+n(e.va_humidity,0)+'% · '+ago(d.ultima_leitura_em)+'</div></div>'+
+    '<div class="kpi"><div class="l">Mínima no período</div><div class="v">'+(mn?n(mn.y):'–')+'<small>°C</small></div><div class="d">'+(mn?'em '+dataHora(mn.x):'sem leituras')+'</div></div>'+
+    '<div class="kpi"><div class="l">Média no período</div><div class="v">'+(te.length?n(soma/te.length):'–')+'<small>°C</small></div><div class="d">'+te.length+' leitura(s) de temperatura</div></div>'+
+    '<div class="kpi"><div class="l">Máxima no período</div><div class="v">'+(mx?n(mx.y):'–')+'<small>°C</small></div><div class="d">'+(mx?'em '+dataHora(mx.x):'sem leituras')+'</div></div>';
+  // gráfico: a linha é interrompida onde passaram mais de 3 horas sem leitura (o sensor grava ao menos uma por hora)
+  var buracos=0;function comBuracos(ps){var o=[];ps.forEach(function(p,i){if(i&&p.x-ps[i-1].x>3*36e5){o.push({x:(p.x+ps[i-1].x)/2,y:null});buracos++}o.push(p)});return o}
+  if(te.length||um.length){
+    var fmt=per<=1?function(v){return new Date(v).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}:function(v){return new Date(v).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})};
+    grafico('g-zona',{type:'line',data:{datasets:[
+      {label:'Temperatura (°C)',data:comBuracos(te),yAxisID:'y',borderColor:css('--brand'),backgroundColor:css('--brand'),borderWidth:2,pointRadius:te.length>80?0:2,tension:.25},
+      {label:'Umidade (%)',data:comBuracos(um),yAxisID:'y1',borderColor:'#9AA7B4',backgroundColor:'#9AA7B4',borderWidth:1.3,borderDash:[4,3],pointRadius:0,tension:.25}]},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,parsing:false,interaction:{mode:'nearest',axis:'x',intersect:false},
+        plugins:{legend:{labels:{color:css('--text'),boxWidth:12}},tooltip:{callbacks:{title:function(c){return dataHora(c[0].parsed.x)},label:function(c){return c.dataset.yAxisID==='y'?'Temperatura: '+n(c.parsed.y)+' °C':'Umidade: '+n(c.parsed.y,0)+'%'}}}},
+        scales:{x:{type:'linear',min:desde.getTime(),max:agora.getTime(),ticks:{color:css('--muted'),maxTicksLimit:8,callback:fmt},grid:{display:false}},
+          y:{position:'left',title:{display:true,text:'°C',color:css('--muted')},ticks:{color:css('--muted')},grid:{color:css('--line')}},
+          y1:{position:'right',min:0,max:100,title:{display:true,text:'% umidade',color:css('--muted')},ticks:{color:css('--muted')},grid:{display:false}}}}});
+    el('g-zona-nota').hidden=!buracos;
+  }else{el('g-zona').parentNode.style.display='none';el('g-zona-vazio').innerHTML='<div class="empty">Sem leituras no período.</div>'}
+  // lista: temperatura e umidade lidas no mesmo minuto ficam na mesma linha
+  var mapa={};te.forEach(function(p){var k=Math.floor(p.x/60000);(mapa[k]=mapa[k]||{t:p.x}).te=p.y});um.forEach(function(p){var k=Math.floor(p.x/60000);(mapa[k]=mapa[k]||{t:p.x}).um=p.y});
+  var linhas=Object.keys(mapa).map(function(k){return mapa[k]}).sort(function(a,b){return b.t-a.t});
+  S.zonaDados={zona:z.nome,sensor:nomeLimpo(d.nome),per:per,linhas:linhas};
+  el('z-leit').innerHTML=linhas.length?'<table><tr><th>Data e hora</th><th class="n">Temperatura</th><th class="n">Umidade</th></tr>'+linhas.map(function(l){return '<tr><td>'+dataHora(l.t)+'</td><td class="n">'+(l.te!=null?n(l.te)+' °C':'–')+'</td><td class="n">'+(l.um!=null?n(l.um,0)+'%':'–')+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras no período.</div>';
+  el('z-dias').innerHTML=dias.length?'<table><tr><th>Dia</th><th class="n">Mínima</th><th class="n">Média</th><th class="n">Máxima</th><th class="n">Leituras</th></tr>'+dias.slice().reverse().map(function(x){return '<tr><td>'+dataBR(x.dia)+'</td><td class="n">'+n(x.minimo)+'</td><td class="n">'+n(x.media)+'</td><td class="n">'+n(x.maximo)+'</td><td class="n">'+x.leituras+'</td></tr>'}).join('')+'</table>':'<div class="muted small">Sem leituras.</div>';
 }
 
 // ---------- Estoque crítico ----------
@@ -507,6 +562,10 @@ window.A={
     if(!r.data.session)toast('Acesso criado. Confira seu e-mail (inclusive o spam) para confirmar.',6000)}catch(e){fail(e)}},
   sair:async function(){await sb.auth.signOut()},
   ir:function(v){S.view=v;render()},
+  zona:function(id){S.zonaVolta=S.view==='conforto'?'conforto':S.view==='zona'?S.zonaVolta:'geral';S.zonaSel=id;S.zonaDados=null;S.view='zona';render();window.scrollTo(0,0)},
+  exportarZona:function(){try{var z=S.zonaDados;if(!z||!z.linhas.length)throw new Error('Sem leituras no período.');
+    baixar('historico_'+z.zona.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'_')+'_'+z.per+'d.csv',[['Zona','Sensor','Data','Hora','Temperatura (°C)','Umidade (%)']].concat(z.linhas.slice().reverse().map(function(l){var t=new Date(l.t);return [z.zona,z.sensor,t.toLocaleDateString('pt-BR'),t.toLocaleTimeString('pt-BR'),dec(l.te),dec(l.um)]})));
+  }catch(e){fail(e)}},
   per:function(chave,valor,view){S[chave]=valor;if(chave==='perEnergia')S.diaSel=null;S.view=view;render()},
   cliente:async function(cid){S.perfil=S.perfis.filter(function(p){return p.cliente_id===cid})[0];S.local=null;try{await carregarBase();render()}catch(e){fail(e)}},
   local:function(id){S.local=S.locais.filter(function(l){return l.id===id})[0];S.diaSel=null;render()},
