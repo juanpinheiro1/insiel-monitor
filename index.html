@@ -122,8 +122,8 @@ var SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI
 var sb=window.supabase.createClient(SB_URL,SB_KEY,{db:{schema:'iot'}});
 
 var S={perfis:[],perfil:null,locais:[],local:null,view:'geral',disp:[],grand:{},zonas:[],zd:[],faixas:[],tarifas:[],periodos:[],eventos:[],
-       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,perZona:7,zonaSel:null,zonaVolta:'geral',zonaDados:null,perLux:7,perCirc:7,histSel:null,histVolta:'geral',histDados:null,charts:{},timer:null,cache:{}};
-var VIEWS=[['geral','Visão geral'],['energia','Energia'],['iluminacao','Iluminação'],['conforto','Conforto'],['critico','Estoque crítico'],['portas','Portas'],['relatorios','Relatórios']];
+       diario:[],perEnergia:30,diaSel:null,perLuz:1,perConforto:1,perCritico:7,perPortas:7,perZona:7,zonaSel:null,zonaVolta:'geral',zonaDados:null,perLux:7,perCirc:7,histSel:null,histVolta:'geral',histDados:null,perReg:1,regTipo:'',regOrigem:'',regDisp:'',regDados:null,charts:{},timer:null,cache:{}};
+var VIEWS=[['geral','Visão geral'],['energia','Energia'],['iluminacao','Iluminação'],['conforto','Conforto'],['critico','Estoque crítico'],['portas','Portas'],['registro','Diário'],['relatorios','Relatórios']];
 
 // ---------- utilitários ----------
 function el(id){return document.getElementById(id)}
@@ -221,7 +221,7 @@ function render(){
     '<div class="rodape">Insiel Tecnologia Eletrônica · atualização automática a cada 2 minutos'+(S.atualizadoEm?' · última às '+S.atualizadoEm.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'')+' · horários no fuso do seu navegador</div></main>';
   el('app').innerHTML=h;
   if(!S.local){el('main').innerHTML='<div class="panel empty">Nenhuma unidade cadastrada para este cliente.</div>';return}
-  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,zona:vZona,lux:vLux,circuito:vCircuito,critico:vCritico,portas:vPortas,relatorios:vRelatorios})[S.view]().catch(fail);
+  return ({geral:vGeral,energia:vEnergia,iluminacao:vIluminacao,conforto:vConforto,zona:vZona,lux:vLux,circuito:vCircuito,critico:vCritico,portas:vPortas,registro:vRegistro,relatorios:vRelatorios})[S.view]().catch(fail);
 }
 // ---------- atualização automática ----------
 // Recarrega os dados e redesenha a tela aberta, mantendo a posição da rolagem. Não roda com a aba em segundo plano,
@@ -642,6 +642,70 @@ async function vPortas(){
   el('p-longas').innerHTML=longas.length?'<div class="tblwrap"><table><tr><th>Porta</th><th>Aberta em</th><th class="n">Duração</th></tr>'+longas.slice(0,60).map(function(a){return '<tr><td>'+esc(a.porta)+'</td><td>'+dataHora(a.ini)+'</td><td class="n">'+duracao(a.min)+(a.aberta?' <span class="chip warn">ainda aberta</span>':'')+'</td></tr>'}).join('')+'</table></div>':'<div class="aviso ok"><div class="t">Nenhuma abertura acima de 2 minutos no período</div></div>';
 }
 
+// ---------- Diário ----------
+// Registro sequencial do que aconteceu na unidade. A origem "cena" é deduzida (horário e ação batem com uma cena cadastrada).
+var REG_TIPOS=[['','Todos os tipos'],['ar','Ar-condicionado'],['luz','Iluminação'],['porta','Portas'],['limite','Limites de sensor'],['alarme','Alarmes'],['conexao','Conexão']];
+var REG_ORIGENS=[['','Todas as origens'],['cena','Cenas'],['fora_das_cenas','Fora das cenas'],['plataforma','Plataforma Insiel'],['sensor','Sensores'],['sistema','Sistema']];
+function regOrigem(r){
+  if(r.origem==='cena')return '<span class="chip ok" title="Deduzido: o horário e a ação batem com esta cena">'+esc(r.cena_nome||'Cena')+'</span>';
+  if(r.origem==='fora_das_cenas')return '<span class="chip warn" title="Nenhuma cena explica esta ação: comando manual no aplicativo ou acionamento no local">Fora das cenas</span>';
+  if(r.origem==='plataforma')return '<span class="chip ok">Plataforma Insiel</span>';
+  return '<span class="chip muted">'+(r.origem==='sensor'?'Sensor':'Sistema')+'</span>';
+}
+// junta em uma linha os aparelhos que fizeram a mesma coisa no mesmo instante (ex.: os três circuitos de luz)
+function regAgrupar(ls){
+  var out=[];
+  ls.forEach(function(r){
+    var p=String(r.descricao).indexOf(': '),nome=p>0?r.descricao.slice(0,p):'',acao=p>0?r.descricao.slice(p+2):r.descricao,t=new Date(r.instante).getTime(),u=out[out.length-1];
+    if(u&&(r.tipo==='luz'||r.tipo==='ar')&&u.tipo===r.tipo&&u.origem===r.origem&&u.cena_nome===r.cena_nome&&u.acao===acao&&Math.abs(u.t-t)<=3000&&u.nomes.indexOf(nome)<0){u.nomes.push(nome);u.n++}
+    else out.push({t:t,instante:r.instante,tipo:r.tipo,origem:r.origem,cena_nome:r.cena_nome,acao:acao,nomes:[nome],n:1,descricao:r.descricao});
+  });
+  out.forEach(function(g){
+    if(g.n>1){var ns=g.nomes.slice().sort(),a=g.acao.replace(/^ligou$/,'ligaram').replace(/^desligou$/,'desligaram').replace(/^desligado$/,'desligados').replace(/^ligado/,'ligados');
+      g.descricao=ns.slice(0,-1).join(', ')+' e '+ns[ns.length-1]+': '+a}
+  });
+  return out;
+}
+function regFiltrados(){
+  return (S.regDados||[]).filter(function(r){return (!S.regTipo||r.tipo===S.regTipo)&&(!S.regOrigem||r.origem===S.regOrigem)&&(!S.regDisp||r.dispositivo_id===S.regDisp)});
+}
+async function vRegistro(){
+  var h='<div class="row between" style="margin-bottom:12px"><h1>Diário</h1>'+seg('perReg',[[1,'24 horas'],[7,'7 dias'],[30,'30 dias']],'registro')+'</div>';
+  if(!S.regDados)el('main').innerHTML=h+'<div class="panel empty">Carregando…</div>';
+  var desde=new Date(Date.now()-S.perReg*864e5),loc=S.local.id;
+  var ls=await paginas(function(){return sb.from('diario').select('instante,dispositivo_id,tipo,descricao,origem,cena_nome').eq('local_id',loc).gte('instante',desde.toISOString()).order('instante',{ascending:false})},30000);
+  if(S.view!=='registro'||S.local.id!==loc)return;
+  S.regDados=ls;
+  var fora=ls.filter(function(r){return r.origem==='fora_das_cenas'}),cen=ls.filter(function(r){return r.origem==='cena'}),luz=ls.filter(function(r){return r.tipo==='luz'&&/: ligou$/.test(r.descricao)});
+  var nLuz={};luz.forEach(function(r){nLuz[r.dispositivo_id]=(nLuz[r.dispositivo_id]||0)+1});
+  var maxLuz=Object.keys(nLuz).reduce(function(m,k){return Math.max(m,nLuz[k])},0),porDia=maxLuz/S.perReg;
+  var ids={};ls.forEach(function(r){if(r.dispositivo_id)ids[r.dispositivo_id]=1});
+  var ds=Object.keys(ids).map(dispById).filter(Boolean).sort(function(a,b){return a.nome.localeCompare(b.nome)});
+  function sel(chave,ops){return '<select onchange="A.regFiltro(\''+chave+'\',this.value)">'+ops.map(function(o){return '<option value="'+o[0]+'"'+(S[chave]===o[0]?' selected':'')+'>'+esc(o[1])+'</option>'}).join('')+'</select>'}
+  h+='<div class="kpis"><div class="kpi"><div class="l">Acontecimentos</div><div class="v">'+n(ls.length,0)+'</div><div class="d">registrados no período</div></div>'+
+    '<div class="kpi ok"><div class="l">Ações das cenas</div><div class="v">'+n(cen.length,0)+'</div><div class="d">comandos explicados pela automação</div></div>'+
+    '<div class="kpi '+(fora.length?'warn':'ok')+' clic" '+clique("A.regFiltro('regOrigem','fora_das_cenas')",'Mostrar só as ações fora das cenas')+'><div class="l">Fora das cenas</div><div class="v">'+n(fora.length,0)+'</div><div class="d">manual no aplicativo ou no local</div><div class="mais">Ver na lista ›</div></div>'+
+    '<div class="kpi '+(porDia>12?'warn':'')+'"><div class="l">Acendimentos da luz</div><div class="v">'+n(maxLuz,0)+'</div><div class="d">no circuito mais acionado'+(porDia>12?' · acima do esperado':'')+'</div></div></div>'+
+    '<div class="panel"><div class="row between" style="margin-bottom:10px;align-items:flex-end"><div class="row" style="align-items:flex-end">'+
+    '<div class="fld"><label>Tipo</label>'+sel('regTipo',REG_TIPOS)+'</div><div class="fld"><label>Origem</label>'+sel('regOrigem',REG_ORIGENS)+'</div>'+
+    '<div class="fld"><label>Aparelho</label>'+sel('regDisp',[['','Todos os aparelhos']].concat(ds.map(function(d){return [d.id,nomeLimpo(d.nome)]})))+'</div></div>'+
+    '<button class="btn sec sm noprint" onclick="A.exportarRegistro()">Baixar planilha</button></div><div id="reg-lista"></div>'+
+    '<p class="small muted" style="margin:10px 0 0">A cena indicada é a que explica a ação pelo horário e pelas leituras dos sensores. "Fora das cenas" reúne comandos manuais no aplicativo e acionamentos feitos no local. Ajustes feitos no controle remoto do ar não são registrados.</p></div>';
+  el('main').innerHTML=h;regLista();
+}
+function regLista(){
+  var b=el('reg-lista');if(!b)return;
+  var gs=regAgrupar(regFiltrados()),ult='';
+  if(!gs.length){b.innerHTML='<div class="empty">Nenhum acontecimento para este filtro no período.</div>';return}
+  var TIP={ar:'Ar',luz:'Luz',porta:'Porta',limite:'Sensor',alarme:'Alarme',conexao:'Conexão'};
+  b.innerHTML='<div class="tblwrap rolavel" id="reg-rol" style="max-height:640px"><table><tr><th style="width:74px">Hora</th><th style="width:78px">Tipo</th><th>O que aconteceu</th><th>Origem</th></tr>'+
+    gs.slice(0,1500).map(function(g){
+      var d=new Date(g.instante),dia=d.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'2-digit'}),cab='';
+      if(dia!==ult){ult=dia;cab='<tr><td colspan="4" style="background:var(--surface2);font-weight:600;color:var(--ink)">'+esc(dia)+'</td></tr>'}
+      return cab+'<tr><td class="n" style="text-align:left">'+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'</td><td class="muted">'+(TIP[g.tipo]||esc(g.tipo))+'</td><td>'+esc(g.descricao)+'</td><td>'+regOrigem(g)+'</td></tr>'}).join('')+
+    '</table></div>'+(gs.length>1500?'<p class="small muted">Mostrando as 1.500 linhas mais recentes de '+n(gs.length,0)+'. Use os filtros ou baixe a planilha para ver tudo.</p>':'');
+}
+
 // ---------- Relatórios ----------
 async function vRelatorios(){
   var dl=doLocal(),hoje=isoDia(new Date()),ini=isoDia(diasAtras(30));
@@ -674,6 +738,8 @@ window.A={
     if(!r.data.session)toast('Acesso criado. Confira seu e-mail (inclusive o spam) para confirmar.',6000)}catch(e){fail(e)}},
   sair:async function(){await sb.auth.signOut()},
   ir:function(v){S.view=v;render()},
+  regFiltro:function(chave,valor){S[chave]=valor;if(el('reg-lista')){[].forEach.call(document.querySelectorAll('#main select'),function(x){});regLista();var m=el('main');if(m){var ss=m.querySelectorAll('select');[['regTipo',0],['regOrigem',1],['regDisp',2]].forEach(function(p){if(ss[p[1]])ss[p[1]].value=S[p[0]]})}}else render()},
+  exportarRegistro:function(){var O={cena:'Cena',fora_das_cenas:'Fora das cenas',plataforma:'Plataforma Insiel',sensor:'Sensor',sistema:'Sistema'};baixar('diario_'+isoDia(new Date())+'.csv',[['Data','Hora','Tipo','Aparelho','O que aconteceu','Origem','Cena']].concat(regFiltrados().map(function(r){var d=new Date(r.instante),x=dispById(r.dispositivo_id);return [d.toLocaleDateString('pt-BR'),d.toLocaleTimeString('pt-BR'),r.tipo,x?nomeLimpo(x.nome):'',r.descricao,O[r.origem]||r.origem,r.cena_nome||'']})))},
   zona:function(id){S.zonaVolta=S.view==='conforto'?'conforto':S.view==='zona'?S.zonaVolta:'geral';S.zonaSel=id;S.zonaDados=null;S.view='zona';render();window.scrollTo(0,0)},
   hist:function(view,id){S.histVolta=(S.view==='lux'||S.view==='circuito')?S.histVolta:(S.view==='iluminacao'||S.view==='energia')?S.view:'geral';S.histSel=id;S.histDados=null;S.view=view;render();window.scrollTo(0,0)},
   exportarHist:function(){try{var z=S.histDados;if(!z||!z.linhas.length)throw new Error('Sem dados no período.');baixar(z.arquivo.normalize('NFD').replace(/[\u0300-\u036f]/g,''),[z.cab].concat(z.linhas))}catch(e){fail(e)}},
